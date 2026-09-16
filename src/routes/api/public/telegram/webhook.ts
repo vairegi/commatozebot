@@ -1967,7 +1967,10 @@ async function handleBotAdminCommands(args: {
   // /addadmin and /radmin require a user_id argument
   const parts = argText.trim().split(/\s+/).slice(1);
 
-  // /addadmin <channel_id> <user_id> — promote a user inside a chat with all rights.
+  // /addadmin <channel_id> <user_id> — promote a user with every right the bot
+  // itself is allowed to delegate. Telegram rejects the whole request with
+  // RIGHT_FORBIDDEN if even one requested right (for example Stories) is not
+  // held by the promoting bot.
   if (
     cmd === "/addadmin" &&
     parts.length >= 2 &&
@@ -1977,24 +1980,52 @@ async function handleBotAdminCommands(args: {
     const chatId = Number(parts[0]);
     const userId = Number(parts[1]);
     try {
+      const bot = await telegramCall("getMe");
+      const botMember = await telegramCall("getChatMember", {
+        chat_id: chatId,
+        user_id: bot.id,
+      });
+      if (botMember?.status !== "administrator" && botMember?.status !== "creator") {
+        await send(`❌ I am not an administrator in <code>${chatId}</code>.`, { parse_mode: "HTML" });
+        return;
+      }
+      if (botMember?.status !== "creator" && botMember?.can_promote_members !== true) {
+        await send(
+          `❌ I cannot add administrators in <code>${chatId}</code>. Enable <b>Add New Admins</b> for me first.`,
+          { parse_mode: "HTML" },
+        );
+        return;
+      }
+
+      const promotableRights = [
+        "can_manage_chat",
+        "can_post_messages",
+        "can_edit_messages",
+        "can_delete_messages",
+        "can_manage_video_chats",
+        "can_restrict_members",
+        "can_promote_members",
+        "can_change_info",
+        "can_invite_users",
+        "can_pin_messages",
+        "can_post_stories",
+        "can_edit_stories",
+        "can_delete_stories",
+        "can_manage_topics",
+        "can_manage_direct_messages",
+      ] as const;
+      const delegatedRights: Record<string, boolean> = {};
+      for (const right of promotableRights) {
+        if (botMember?.status === "creator" || botMember?.[right] === true) {
+          delegatedRights[right] = true;
+        }
+      }
+
       await telegramCall("promoteChatMember", {
         chat_id: chatId,
         user_id: userId,
         is_anonymous: false,
-        can_manage_chat: true,
-        can_post_messages: true,
-        can_edit_messages: true,
-        can_delete_messages: true,
-        can_manage_video_chats: true,
-        can_restrict_members: true,
-        can_promote_members: true,
-        can_change_info: true,
-        can_invite_users: true,
-        can_pin_messages: true,
-        can_post_stories: true,
-        can_edit_stories: true,
-        can_delete_stories: true,
-        can_manage_topics: true,
+        ...delegatedRights,
       });
     } catch (e: any) {
       await send(`❌ Promote failed: ${e?.message ?? String(e)}`);
